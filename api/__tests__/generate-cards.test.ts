@@ -190,6 +190,12 @@ describe('POST /api/generate-cards', () => {
     expect(url).toContain(
       'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent'
     );
+    const parsedInitBody = JSON.parse(String(init?.body ?? '{}')) as {
+      generationConfig?: { thinkingConfig?: { thinkingLevel?: string } };
+    };
+    expect(parsedInitBody.generationConfig?.thinkingConfig).toEqual({
+      thinkingLevel: 'low',
+    });
     const parsedBody = JSON.parse(String(init.body));
     expect(parsedBody.generationConfig?.responseMimeType).toBe('application/json');
 

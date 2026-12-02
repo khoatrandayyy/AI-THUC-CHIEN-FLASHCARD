@@ -27,6 +27,20 @@ const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
 const DEFAULT_FALLBACK_GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
 const DEFAULT_RETRY_DELAY_MS = 400;
 
+function getRequestTimeoutMs(): number {
+  return process.env.VERCEL ? 9200 : 20000;
+}
+
+function getThinkingConfigForModel(model: string): Record<string, unknown> | undefined {
+  if (model.startsWith('gemini-3.8')) {
+    return { thinkingConfig: { thinkingLevel: 'low' } };
+  }
+  if (model.startsWith('gemini-2.5')) {
+    return { thinkingConfig: { thinkingBudget: 0 } };
+  }
+  return undefined;
+}
+
 function sleepMs(ms: number): Promise<void> {
   if (ms <= 0) {
     return Promise.resolve();
@@ -46,8 +60,9 @@ async function callGeminiGenerateContent(
 
   const timeoutSignal =
     typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-      ? AbortSignal.timeout(8500)
+      ? AbortSignal.timeout(getRequestTimeoutMs())
       : undefined;
+  const thinkingConfig = getThinkingConfigForModel(model);
 
   return fetchFn(endpoint, {
     method: 'POST',
@@ -88,9 +103,7 @@ async function callGeminiGenerateContent(
           required: ['cards'],
         },
         temperature: 0.4,
-        ...(model.startsWith('gemini-2.5')
-          ? { thinkingConfig: { thinkingBudget: 0 } }
-          : {}),
+        ...(thinkingConfig ?? {}),
       },
     }),
   });
