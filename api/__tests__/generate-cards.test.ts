@@ -401,4 +401,61 @@ describe('POST /api/generate-cards', () => {
       error: 'AI provider request timed out. Try fewer cards or shorter text.',
     });
   });
+
+  it('falls back to gemini-3.5-flash-lite when primary model returns 503 UNAVAILABLE', async () => {
+    process.env.GEMINI_API_KEY = 'secret-gemini-key';
+    process.env.GEMINI_MODEL = 'gemini-3.8-flash';
+    delete process.env.GEMINI_FALLBACK_MODEL;
+
+    const fallbackFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 503,
+              status: 'UNAVAILABLE',
+              message: 'This model is currently experiencing high demand.',
+            },
+          }),
+          { status: 503, headers: { 'Content-Type': 'application/json' } }
+        )
+      )
+      .mockResolvedValueOnce(
+        buildGeminiSuccessResponse([
+          {
+            question: 'What is HTTP?',
+            correctAnswer: 'Hypertext Transfer Protocol',
+            distractors: ['HTML Transport', 'Host Terminal', 'Hyperlink Text'],
+            explanation: 'Application-layer protocol.',
+          },
+          {
+            question: 'What is GET?',
+            correctAnswer: 'Retrieves data',
+            distractors: ['Deletes data', 'Creates user', 'Closes socket'],
+          },
+          {
+            question: 'What is 200?',
+            correctAnswer: 'OK status',
+            distractors: ['Not Found', 'Server Error', 'Unauthorized'],
+          },
+        ])
+      );
+
+    const handler = createGenerateCardsHandler(fallbackFetch);
+    const { res, state } = createMockResponse();
+    await handler(
+      createMockRequest({
+        method: 'POST',
+        body: { text: VALID_TEXT, count: 3, language: 'en' },
+      }),
+      res
+    );
+
+    expect(fallbackFetch).toHaveBeenCalledTimes(2);
+    expect(fallbackFetch.mock.calls[0]?.[0]).toContain('/models/gemini-3.8-flash:generateContent');
+    expect(fallbackFetch.mock.calls[1]?.[0]).toContain('/models/gemini-3.5-flash-lite:generateContent');
+    expect(state.statusCode).toBe(200);
+    expect((state.body as { cards: unknown[] }).cards).toHaveLength(3);
+  });
 });

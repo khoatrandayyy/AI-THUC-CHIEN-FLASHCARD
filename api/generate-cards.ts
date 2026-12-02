@@ -23,6 +23,69 @@ const MAX_TEXT_RAW_LENGTH = 12000;
 const MIN_CARD_COUNT = 3;
 const MAX_CARD_COUNT = 10;
 const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+const DEFAULT_FALLBACK_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+
+async function callGeminiGenerateContent(
+  fetchFn: typeof fetch,
+  model: string,
+  apiKey: string,
+  prompt: string
+): Promise<Response> {
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+    model
+  )}:generateContent`;
+
+  const timeoutSignal =
+    typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(8500)
+      : undefined;
+
+  return fetchFn(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': apiKey,
+    },
+    ...(timeoutSignal ? { signal: timeoutSignal } : {}),
+    body: JSON.stringify({
+      contents: [
+        {
+          role: 'user',
+          parts: [{ text: prompt }],
+        },
+      ],
+      generationConfig: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: 'OBJECT',
+          properties: {
+            cards: {
+              type: 'ARRAY',
+              items: {
+                type: 'OBJECT',
+                properties: {
+                  question: { type: 'STRING' },
+                  correctAnswer: { type: 'STRING' },
+                  distractors: {
+                    type: 'ARRAY',
+                    items: { type: 'STRING' },
+                  },
+                  explanation: { type: 'STRING' },
+                },
+                required: ['question', 'correctAnswer', 'distractors'],
+              },
+            },
+          },
+          required: ['cards'],
+        },
+        temperature: 0.4,
+        ...(model.startsWith('gemini-2.5')
+          ? { thinkingConfig: { thinkingBudget: 0 } }
+          : {}),
+      },
+    }),
+  });
+}
 
 async function extractGeminiErrorDetail(
   response: Response,
@@ -323,9 +386,9 @@ export function createGenerateCardsHandler(
     }
 
     const model = process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      model
-    )}:generateContent`;
+    const fallbackModel =
+      process.env.GEMINI_FALLBACK_MODEL?.trim() ||
+      (model === DEFAULT_FALLBACK_GEMINI_MODEL ? '' : DEFAULT_FALLBACK_GEMINI_MODEL);
 
     const prompt = buildGeminiPrompt(
       validated.data.text,
@@ -333,58 +396,17 @@ export function createGenerateCardsHandler(
       validated.data.language
     );
 
-    const timeoutSignal =
-      typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-        ? AbortSignal.timeout(8500)
-        : undefined;
-
     let geminiResponse: Response;
     try {
-      geminiResponse = await resolvedFetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-        },
-        ...(timeoutSignal ? { signal: timeoutSignal } : {}),
-        body: JSON.stringify({
-          contents: [
-            {
-              role: 'user',
-              parts: [{ text: prompt }],
-            },
-          ],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: 'OBJECT',
-              properties: {
-                cards: {
-                  type: 'ARRAY',
-                  items: {
-                    type: 'OBJECT',
-                    properties: {
-                      question: { type: 'STRING' },
-                      correctAnswer: { type: 'STRING' },
-                      distractors: {
-                        type: 'ARRAY',
-                        items: { type: 'STRING' },
-                      },
-                      explanation: { type: 'STRING' },
-                    },
-                    required: ['question', 'correctAnswer', 'distractors'],
-                  },
-                },
-              },
-              required: ['cards'],
-            },
-            temperature: 0.4,
-            ...(model.startsWith('gemini-2.5')
-              ? { thinkingConfig: { thinkingBudget: 0 } }
-              : {}),
-          },
-        }),
-      });
+      geminiResponse = await callGeminiGenerateContent(resolvedFetch, model, apiKey, prompt);
+      if (geminiResponse.status === 503 && fallbackModel && fallbackModel !== model) {
+        geminiResponse = await callGeminiGenerateContent(
+          resolvedFetch,
+          fallbackModel,
+          apiKey,
+          prompt
+        );
+      }
     } catch (error) {
       const errorName =
         typeof error === 'object' && error !== null && 'name' in error
@@ -402,7 +424,8 @@ export function createGenerateCardsHandler(
 
     if (!geminiResponse.ok) {
       const detail = await extractGeminiErrorDetail(geminiResponse, apiKey);
-      res.status(500).json({ error: detail });
+      const outStatus = geminiResponse.status === 503 ? 503 : 500;
+      res.status(outStatus).json({ error: detail });
       return;
     }
 

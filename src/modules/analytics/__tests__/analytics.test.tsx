@@ -297,7 +297,8 @@ describe('Analytics module & App Shell (src/modules/analytics & src/App.tsx)', (
       expect(screen.getByText('Toán học cơ bản')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Làm quiz' }));
+    const quizButton = await screen.findByRole('button', { name: 'Làm quiz' });
+    fireEvent.click(quizButton);
 
     await waitFor(() => {
       expect(screen.getByText('Câu 1 / 2')).toBeInTheDocument();
@@ -426,7 +427,8 @@ describe('Analytics module & App Shell (src/modules/analytics & src/App.tsx)', (
       new Error('Lỗi đọc dữ liệu thẻ từ IndexedDB')
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Làm quiz' }));
+    const quizButton = await screen.findByRole('button', { name: 'Làm quiz' });
+    fireEvent.click(quizButton);
 
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('Lỗi đọc dữ liệu thẻ từ IndexedDB');
