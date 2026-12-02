@@ -96,6 +96,12 @@ function getDefaultErrorMessage(status: number): string {
   if (status === 400) {
     return 'Dữ liệu gửi lên chưa hợp lệ. Vui lòng kiểm tra độ dài văn bản (150–12.000 ký tự) và số lượng thẻ.';
   }
+  if (status === 404) {
+    return 'Không tìm thấy endpoint /api/generate-cards (404). Nếu đang chạy local, hãy dùng "npm run dev" (hoặc "npx vercel dev") thay vì "npm run preview".';
+  }
+  if (status === 504) {
+    return 'Yêu cầu tạo thẻ AI bị quá thời gian (504). Hãy thử giảm số lượng thẻ hoặc rút gọn nội dung.';
+  }
   return 'Hệ thống AI tạm thời gặp lỗi khi tạo thẻ. Vui lòng thử lại sau.';
 }
 

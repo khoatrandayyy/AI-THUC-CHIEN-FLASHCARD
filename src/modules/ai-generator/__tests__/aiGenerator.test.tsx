@@ -339,4 +339,36 @@ describe('AI Generator module (src/modules/ai-generator)', () => {
     expect(screen.queryByDisplayValue('Thẻ lỗi trong UI?')).not.toBeInTheDocument();
     expect(screen.getByText(/lọc bỏ 1 thẻ/i)).toBeInTheDocument();
   });
+
+  it('surfaces clear Vietnamese diagnostics for non-JSON 404 and 504 responses', async () => {
+    const fetch404 = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('<html>Not Found</html>', { status: 404 }));
+
+    await expect(
+      requestGeneratedCards({
+        text: 'Nội dung học tập đủ dài để kiểm tra lỗi 404 khi gọi endpoint AI.',
+        count: 5,
+        fetchFn: fetch404,
+      })
+    ).rejects.toMatchObject({
+      status: 404,
+      message: expect.stringMatching(/\/api\/generate-cards.*404/i),
+    });
+
+    const fetch504 = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('Gateway Timeout', { status: 504 }));
+
+    await expect(
+      requestGeneratedCards({
+        text: 'Nội dung học tập đủ dài để kiểm tra lỗi 504 khi gọi endpoint AI.',
+        count: 5,
+        fetchFn: fetch504,
+      })
+    ).rejects.toMatchObject({
+      status: 504,
+      message: expect.stringMatching(/quá thời gian.*504/i),
+    });
+  });
 });

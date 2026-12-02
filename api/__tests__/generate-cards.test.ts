@@ -332,4 +332,42 @@ describe('POST /api/generate-cards', () => {
       },
     ]);
   });
+
+  it('maps upstream 429 rate-limit and timeout errors to actionable messages', async () => {
+    process.env.GEMINI_API_KEY = 'secret-gemini-key';
+
+    const rateLimitHandler = createGenerateCardsHandler(
+      vi.fn().mockResolvedValueOnce(new Response('Quota exceeded', { status: 429 }))
+    );
+    const { res: rateLimitRes, state: rateLimitState } = createMockResponse();
+    await rateLimitHandler(
+      createMockRequest({
+        method: 'POST',
+        body: { text: VALID_TEXT, count: 5, language: 'vi' },
+      }),
+      rateLimitRes
+    );
+    expect(rateLimitState.statusCode).toBe(500);
+    expect(rateLimitState.body).toEqual({
+      error: 'AI provider rate limit or quota exceeded. Please try again later.',
+    });
+
+    const timeoutError = new Error('The operation was aborted due to timeout');
+    timeoutError.name = 'TimeoutError';
+    const timeoutHandler = createGenerateCardsHandler(
+      vi.fn().mockRejectedValueOnce(timeoutError)
+    );
+    const { res: timeoutRes, state: timeoutState } = createMockResponse();
+    await timeoutHandler(
+      createMockRequest({
+        method: 'POST',
+        body: { text: VALID_TEXT, count: 5, language: 'vi' },
+      }),
+      timeoutRes
+    );
+    expect(timeoutState.statusCode).toBe(504);
+    expect(timeoutState.body).toEqual({
+      error: 'AI provider request timed out. Try fewer cards or shorter text.',
+    });
+  });
 });

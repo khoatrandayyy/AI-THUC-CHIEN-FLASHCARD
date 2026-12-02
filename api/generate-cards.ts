@@ -337,15 +337,42 @@ export function createGenerateCardsHandler(
               required: ['cards'],
             },
             temperature: 0.4,
+            ...(model.startsWith('gemini-2.5')
+              ? { thinkingConfig: { thinkingBudget: 0 } }
+              : {}),
           },
         }),
       });
-    } catch {
+    } catch (error) {
+      const errorName =
+        typeof error === 'object' && error !== null && 'name' in error
+          ? String((error as { name: unknown }).name)
+          : '';
+      if (errorName === 'TimeoutError' || errorName === 'AbortError') {
+        res.status(504).json({
+          error: 'AI provider request timed out. Try fewer cards or shorter text.',
+        });
+        return;
+      }
       res.status(500).json({ error: 'Failed to contact AI provider.' });
       return;
     }
 
     if (!geminiResponse.ok) {
+      if (geminiResponse.status === 401 || geminiResponse.status === 403) {
+        res.status(500).json({ error: 'GEMINI_API_KEY is invalid or lacks permission.' });
+        return;
+      }
+      if (geminiResponse.status === 429) {
+        res.status(500).json({
+          error: 'AI provider rate limit or quota exceeded. Please try again later.',
+        });
+        return;
+      }
+      if (geminiResponse.status === 404) {
+        res.status(500).json({ error: 'Configured GEMINI_MODEL was not found.' });
+        return;
+      }
       res.status(500).json({ error: 'AI provider returned an error response.' });
       return;
     }
