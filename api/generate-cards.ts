@@ -22,7 +22,49 @@ const MIN_TEXT_TRIMMED_LENGTH = 150;
 const MAX_TEXT_RAW_LENGTH = 12000;
 const MIN_CARD_COUNT = 3;
 const MAX_CARD_COUNT = 10;
-const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+
+async function extractGeminiErrorDetail(
+  response: Response,
+  apiKey: string
+): Promise<string> {
+  const redact = (value: string): string =>
+    apiKey ? value.split(apiKey).join('[REDACTED]') : value;
+
+  let rawText = '';
+  try {
+    rawText = await response.text();
+  } catch {
+    rawText = '';
+  }
+
+  let statusTag = '';
+  let detail = '';
+
+  if (rawText.trim().length > 0) {
+    try {
+      const parsed = JSON.parse(rawText) as {
+        error?: { status?: unknown; message?: unknown };
+      };
+      if (parsed && typeof parsed.error === 'object' && parsed.error !== null) {
+        if (typeof parsed.error.status === 'string' && parsed.error.status.trim()) {
+          statusTag = ` (${parsed.error.status.trim()})`;
+        }
+        if (typeof parsed.error.message === 'string' && parsed.error.message.trim()) {
+          detail = parsed.error.message.trim();
+        }
+      }
+    } catch {
+      detail = rawText.trim();
+    }
+  }
+
+  const safeDetail = redact(detail).slice(0, 240);
+  if (safeDetail.length > 0) {
+    return `Gemini API ${response.status}${statusTag}: ${safeDetail}`;
+  }
+  return `Gemini API ${response.status}${statusTag}: Upstream request failed.`;
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -359,21 +401,8 @@ export function createGenerateCardsHandler(
     }
 
     if (!geminiResponse.ok) {
-      if (geminiResponse.status === 401 || geminiResponse.status === 403) {
-        res.status(500).json({ error: 'GEMINI_API_KEY is invalid or lacks permission.' });
-        return;
-      }
-      if (geminiResponse.status === 429) {
-        res.status(500).json({
-          error: 'AI provider rate limit or quota exceeded. Please try again later.',
-        });
-        return;
-      }
-      if (geminiResponse.status === 404) {
-        res.status(500).json({ error: 'Configured GEMINI_MODEL was not found.' });
-        return;
-      }
-      res.status(500).json({ error: 'AI provider returned an error response.' });
+      const detail = await extractGeminiErrorDetail(geminiResponse, apiKey);
+      res.status(500).json({ error: detail });
       return;
     }
 

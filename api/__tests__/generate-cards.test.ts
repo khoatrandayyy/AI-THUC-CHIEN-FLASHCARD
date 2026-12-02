@@ -188,7 +188,7 @@ describe('POST /api/generate-cards', () => {
     expect(mockFetch).toHaveBeenCalledTimes(1);
     const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
     expect(url).toContain(
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent'
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent'
     );
     const parsedBody = JSON.parse(String(init.body));
     expect(parsedBody.generationConfig?.responseMimeType).toBe('application/json');
@@ -333,8 +333,39 @@ describe('POST /api/generate-cards', () => {
     ]);
   });
 
-  it('maps upstream 429 rate-limit and timeout errors to actionable messages', async () => {
+  it('uses gemini-3.8-flash by default and surfaces upstream Gemini status and message', async () => {
     process.env.GEMINI_API_KEY = 'secret-gemini-key';
+    delete process.env.GEMINI_MODEL;
+
+    const notFoundFetch = vi.fn().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 404,
+            status: 'NOT_FOUND',
+            message: 'models/gemini-3.8-flash is not found for API version v1beta',
+          },
+        }),
+        { status: 404, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    const notFoundHandler = createGenerateCardsHandler(notFoundFetch);
+    const { res: notFoundRes, state: notFoundState } = createMockResponse();
+    await notFoundHandler(
+      createMockRequest({
+        method: 'POST',
+        body: { text: VALID_TEXT, count: 5, language: 'vi' },
+      }),
+      notFoundRes
+    );
+    expect(notFoundFetch).toHaveBeenCalledWith(
+      expect.stringContaining('/models/gemini-3.8-flash:generateContent'),
+      expect.any(Object)
+    );
+    expect(notFoundState.statusCode).toBe(500);
+    expect(notFoundState.body).toEqual({
+      error: 'Gemini API 404 (NOT_FOUND): models/gemini-3.8-flash is not found for API version v1beta',
+    });
 
     const rateLimitHandler = createGenerateCardsHandler(
       vi.fn().mockResolvedValueOnce(new Response('Quota exceeded', { status: 429 }))
@@ -349,7 +380,7 @@ describe('POST /api/generate-cards', () => {
     );
     expect(rateLimitState.statusCode).toBe(500);
     expect(rateLimitState.body).toEqual({
-      error: 'AI provider rate limit or quota exceeded. Please try again later.',
+      error: 'Gemini API 429: Quota exceeded',
     });
 
     const timeoutError = new Error('The operation was aborted due to timeout');

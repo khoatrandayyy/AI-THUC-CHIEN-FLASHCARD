@@ -6,15 +6,15 @@ function localApiDevPlugin(): Plugin {
   return {
     name: 'local-api-generate-cards',
     configureServer(server) {
-      const env = loadEnv(server.config.mode, process.cwd(), '');
-      for (const key of ['GEMINI_API_KEY', 'GEMINI_MODEL', 'AI_ACCESS_CODE']) {
-        if (!process.env[key] && env[key]) {
-          process.env[key] = env[key];
-        }
-      }
-
       server.middlewares.use('/api/generate-cards', async (req, res) => {
         try {
+          const env = loadEnv(server.config.mode, process.cwd(), '');
+          for (const key of ['GEMINI_API_KEY', 'GEMINI_MODEL', 'AI_ACCESS_CODE']) {
+            if (key in env) {
+              process.env[key] = env[key];
+            }
+          }
+
           const chunks: Buffer[] = [];
           await new Promise<void>((resolve, reject) => {
             req.on('data', (chunk: Buffer) => chunks.push(chunk));

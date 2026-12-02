@@ -45,12 +45,12 @@ Tạo file `.env.local` (khi chạy với `vercel dev`) hoặc khai báo trong *
 
 ```env
 GEMINI_API_KEY=
-GEMINI_MODEL=gemini-2.5-flash
+GEMINI_MODEL=gemini-3.8-flash
 AI_ACCESS_CODE=
 ```
 
 - `GEMINI_API_KEY` *(bắt buộc cho tính năng AI)*: API key lấy từ Google AI Studio.
-- `GEMINI_MODEL` *(tùy chọn, mặc định `gemini-2.5-flash`)*: Model Gemini sử dụng để sinh thẻ.
+- `GEMINI_MODEL` *(tùy chọn, mặc định `gemini-3.8-flash`)*: Model Gemini sử dụng để sinh thẻ.
 - `AI_ACCESS_CODE` *(tùy chọn)*: Mã truy cập dùng để bảo vệ endpoint `/api/generate-cards` khỏi bị dùng quá hạn mức. Khi cấu hình biến này, client sẽ yêu cầu người dùng nhập mã và gửi qua header `x-access-code`.
 
 ---
@@ -100,7 +100,7 @@ Dự án đã cấu hình sẵn `vercel.json`:
 1. Đẩy mã nguồn lên GitHub/GitLab/Bitbucket hoặc chạy trực tiếp `npx vercel`.
 2. Trên Vercel Dashboard, vào **Project Settings -> Environment Variables**, thêm:
    - `GEMINI_API_KEY` (Preview & Production)
-   - `GEMINI_MODEL=gemini-2.5-flash`
+   - `GEMINI_MODEL=gemini-3.8-flash`
    - `AI_ACCESS_CODE` (nếu muốn giới hạn quyền tạo thẻ AI)
 3. Trigger deploy để tạo bản **Vercel Preview** (hoặc **Production**).
 
