@@ -99,6 +99,49 @@ function getDefaultErrorMessage(status: number): string {
   return 'Hệ thống AI tạm thời gặp lỗi khi tạo thẻ. Vui lòng thử lại sau.';
 }
 
+function parseDraftCard(raw: unknown): DraftCard | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return null;
+  }
+
+  const record = raw as Record<string, unknown>;
+  if (typeof record.question !== 'string' || record.question.trim().length === 0) {
+    return null;
+  }
+  if (
+    typeof record.correctAnswer !== 'string' ||
+    record.correctAnswer.trim().length === 0
+  ) {
+    return null;
+  }
+  if (
+    !Array.isArray(record.distractors) ||
+    record.distractors.length !== 3 ||
+    !record.distractors.every((item) => typeof item === 'string' && item.trim().length > 0)
+  ) {
+    return null;
+  }
+  if (record.explanation !== undefined && typeof record.explanation !== 'string') {
+    return null;
+  }
+
+  const card: DraftCard = {
+    question: record.question.trim(),
+    correctAnswer: record.correctAnswer.trim(),
+    distractors: [
+      record.distractors[0],
+      record.distractors[1],
+      record.distractors[2],
+    ],
+  };
+
+  if (typeof record.explanation === 'string' && record.explanation.trim().length > 0) {
+    card.explanation = record.explanation.trim();
+  }
+
+  return card;
+}
+
 /**
  * Calls `POST /api/generate-cards` to generate draft flashcards from study text.
  */
@@ -164,14 +207,28 @@ export async function requestGeneratedCards(
     throw new AiApiError('Phản hồi từ máy chủ AI không đúng định dạng.', 500);
   }
 
-  const typedPayload = payload as { cards: DraftCard[]; droppedCount?: unknown };
-  const droppedCount =
-    typeof typedPayload.droppedCount === 'number' && Number.isFinite(typedPayload.droppedCount)
+  const typedPayload = payload as { cards: unknown[]; droppedCount?: unknown };
+  const serverDroppedCount =
+    typeof typedPayload.droppedCount === 'number' &&
+    Number.isFinite(typedPayload.droppedCount) &&
+    typedPayload.droppedCount > 0
       ? typedPayload.droppedCount
       : 0;
 
+  const validCards: DraftCard[] = [];
+  let clientDroppedCount = 0;
+
+  for (const item of typedPayload.cards) {
+    const parsedCard = parseDraftCard(item);
+    if (parsedCard) {
+      validCards.push(parsedCard);
+    } else {
+      clientDroppedCount += 1;
+    }
+  }
+
   return {
-    cards: typedPayload.cards,
-    droppedCount,
+    cards: validCards,
+    droppedCount: serverDroppedCount + clientDroppedCount,
   };
 }

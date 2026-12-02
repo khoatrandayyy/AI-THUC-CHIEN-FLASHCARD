@@ -7,7 +7,11 @@ import {
 } from '../../../shared/storage/db';
 import type { Deck, DraftCard } from '../../../shared/types';
 import { extractTextFromPdf } from '../pdfExtractor';
-import { getStoredAccessCode, setStoredAccessCode } from '../aiClient';
+import {
+  getStoredAccessCode,
+  requestGeneratedCards,
+  setStoredAccessCode,
+} from '../aiClient';
 import { AiGeneratorView } from '../AiGeneratorView';
 
 async function clearDatabase(): Promise<void> {
@@ -261,5 +265,78 @@ describe('AI Generator module (src/modules/ai-generator)', () => {
     expect(savedCards[0].wrongCount).toBe(0);
     expect(savedCards[0].needsReview).toBe(false);
     expect(savedCards[1].question).toBe(drafts[2].question);
+  });
+
+  it('test_requestGeneratedCards_and_AiGeneratorView_filter_malformed_card_shapes', async () => {
+    const validCard = makeDraftCards()[0];
+    const malformedPayload = {
+      cards: [
+        validCard,
+        { question: 'Thiếu distractors?', correctAnswer: 'Đúng' },
+        { question: 'Distractors sai kiểu?', correctAnswer: 'Đúng', distractors: 'not-array' },
+        { question: '   ', correctAnswer: 'Đúng', distractors: ['A', 'B', 'C'] },
+        { question: 'Chỉ có 2 đáp án sai?', correctAnswer: 'Đúng', distractors: ['A', 'B'] },
+        {
+          question: 'Distractor không phải chuỗi?',
+          correctAnswer: 'Đúng',
+          distractors: ['A', 123, 'C'],
+        },
+      ],
+      droppedCount: 1,
+    };
+
+    const unitFetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(JSON.stringify(malformedPayload), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+
+    const result = await requestGeneratedCards({
+      text: 'A'.repeat(200),
+      count: 5,
+      fetchFn: unitFetchMock as unknown as typeof fetch,
+    });
+
+    expect(result.cards).toEqual([validCard]);
+    expect(result.droppedCount).toBe(6);
+
+    // Also verify AiGeneratorView renders safely without throwing TypeError
+    const viewFetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          cards: [
+            validCard,
+            {
+              question: 'Thẻ lỗi trong UI?',
+              correctAnswer: 'Đáp án',
+              distractors: null,
+            },
+          ],
+          droppedCount: 0,
+        }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }
+      )
+    );
+    vi.stubGlobal('fetch', viewFetchMock);
+
+    render(<AiGeneratorView onSavedToDeck={vi.fn()} onCancel={vi.fn()} />);
+
+    const textarea = screen.getByLabelText(/nội dung học liệu/i);
+    fireEvent.change(textarea, {
+      target: {
+        value:
+          'Sinh học tế bào nghiên cứu cấu trúc và chức năng của tế bào nhân sơ và tế bào nhân thực, bao gồm ti thể tổng hợp ATP, lục lạp thực hiện quang hợp và ribosome tổng hợp protein.',
+      },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /tạo thẻ bằng ai/i }));
+
+    expect(await screen.findByDisplayValue(validCard.question)).toBeInTheDocument();
+    expect(screen.queryByDisplayValue('Thẻ lỗi trong UI?')).not.toBeInTheDocument();
+    expect(screen.getByText(/lọc bỏ 1 thẻ/i)).toBeInTheDocument();
   });
 });

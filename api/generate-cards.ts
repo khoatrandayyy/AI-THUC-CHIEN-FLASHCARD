@@ -291,6 +291,11 @@ export function createGenerateCardsHandler(
       validated.data.language
     );
 
+    const timeoutSignal =
+      typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(8500)
+        : undefined;
+
     let geminiResponse: Response;
     try {
       geminiResponse = await resolvedFetch(endpoint, {
@@ -299,6 +304,7 @@ export function createGenerateCardsHandler(
           'Content-Type': 'application/json',
           'x-goog-api-key': apiKey,
         },
+        ...(timeoutSignal ? { signal: timeoutSignal } : {}),
         body: JSON.stringify({
           contents: [
             {

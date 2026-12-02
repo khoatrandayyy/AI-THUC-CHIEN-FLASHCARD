@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import * as dbModule from '../../../shared/storage/db';
 import {
   getDb,
   listAllCards,
@@ -375,5 +376,68 @@ describe('Analytics module & App Shell (src/modules/analytics & src/App.tsx)', (
     expect(sessions[0].mode).toBe('review-wrong');
     expect(sessions[0].correctCount).toBe(1);
     expect(sessions[0].totalQuestions).toBe(1);
+  });
+
+  it('test_App_handles_study_load_rejection_and_preserves_ai_return_hash', async () => {
+    const deck = makeDeck({
+      id: 'deck-err',
+      title: 'Bộ thẻ kiểm tra lỗi',
+      description: 'Kiểm tra xử lý lỗi tải phiên học',
+    });
+    const card = makeCard({
+      id: 'card-err-1',
+      deckId: 'deck-err',
+    });
+
+    await setMeta('seeded', true);
+    await saveDeck(deck);
+    await saveCards([card]);
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Bộ thẻ kiểm tra lỗi')).toBeInTheDocument();
+    });
+
+    // Navigate to Report, then click "Trợ lý AI" in navbar, then "Quay lại" -> should return to Report
+    fireEvent.click(screen.getByRole('button', { name: /Báo cáo & Ôn sai/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Báo cáo học tập')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Trợ lý AI' }));
+    await waitFor(() => {
+      expect(screen.getByText('Trợ lý AI tạo thẻ')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Quay lại' }));
+    await waitFor(() => {
+      expect(screen.getByText('Báo cáo học tập')).toBeInTheDocument();
+    });
+    expect(window.location.hash).toBe('#/report');
+
+    // Return to Decks and simulate IndexedDB failure when starting study
+    fireEvent.click(screen.getByRole('button', { name: 'Bộ thẻ' }));
+    await waitFor(() => {
+      expect(screen.getByText('Bộ thẻ kiểm tra lỗi')).toBeInTheDocument();
+    });
+
+    vi.spyOn(dbModule, 'listCardsByDeck').mockRejectedValueOnce(
+      new Error('Lỗi đọc dữ liệu thẻ từ IndexedDB')
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Làm quiz' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Lỗi đọc dữ liệu thẻ từ IndexedDB');
+    expect(screen.queryByText('Đang chuẩn bị phiên học...')).not.toBeInTheDocument();
+
+    const backBtn = screen.getByRole('button', { name: 'Quay lại' });
+    fireEvent.click(backBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText('Bộ thẻ kiểm tra lỗi')).toBeInTheDocument();
+    });
+    expect(window.location.hash).toBe('#/decks');
   });
 });

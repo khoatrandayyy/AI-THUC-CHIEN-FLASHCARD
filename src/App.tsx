@@ -42,6 +42,38 @@ interface ActiveStudySession {
 
 const ALL_WRONG_TITLE = 'Tất cả câu sai';
 
+async function fetchStudySession(
+  studyRoute: Extract<AppRoute, { page: 'study' }>
+): Promise<ActiveStudySession> {
+  if (studyRoute.scope === 'all-wrong') {
+    const allCards = await listAllCards();
+    const wrongCards = allCards.filter((card) => card.needsReview === true);
+    return {
+      deckId: null,
+      deckTitle: ALL_WRONG_TITLE,
+      mode: studyRoute.mode,
+      cards: wrongCards,
+      isReviewMode: true,
+    };
+  }
+
+  const [deck, cards] = await Promise.all([
+    getDeck(studyRoute.deckId),
+    listCardsByDeck(studyRoute.deckId),
+  ]);
+  const targetCards = studyRoute.reviewOnly
+    ? cards.filter((card) => card.needsReview === true)
+    : cards;
+
+  return {
+    deckId: studyRoute.deckId,
+    deckTitle: deck?.title ?? 'Bộ thẻ',
+    mode: studyRoute.mode,
+    cards: targetCards,
+    isReviewMode: studyRoute.reviewOnly,
+  };
+}
+
 function parseStudyMode(segment: string | undefined): StudyMode {
   return segment === 'flashcard' ? 'flashcard' : 'quiz';
 }
@@ -128,6 +160,7 @@ export default function App() {
   );
   const [studySessionKey, setStudySessionKey] = useState(0);
   const [isLoadingStudy, setIsLoadingStudy] = useState(false);
+  const [studyError, setStudyError] = useState<string | null>(null);
 
   const returnHashRef = useRef<string>('#/decks');
   const skipNextStudyHashLoadRef = useRef<string | null>(null);
@@ -143,37 +176,19 @@ export default function App() {
   const loadStudySessionFromRoute = useCallback(
     async (studyRoute: Extract<AppRoute, { page: 'study' }>) => {
       setIsLoadingStudy(true);
+      setStudyError(null);
+      setStudySession(null);
       try {
-        if (studyRoute.scope === 'all-wrong') {
-          const allCards = await listAllCards();
-          const wrongCards = allCards.filter((card) => card.needsReview === true);
-          setStudySession({
-            deckId: null,
-            deckTitle: ALL_WRONG_TITLE,
-            mode: studyRoute.mode,
-            cards: wrongCards,
-            isReviewMode: true,
-          });
-          setStudySessionKey((prev) => prev + 1);
-          return;
-        }
-
-        const [deck, cards] = await Promise.all([
-          getDeck(studyRoute.deckId),
-          listCardsByDeck(studyRoute.deckId),
-        ]);
-        const targetCards = studyRoute.reviewOnly
-          ? cards.filter((card) => card.needsReview === true)
-          : cards;
-
-        setStudySession({
-          deckId: studyRoute.deckId,
-          deckTitle: deck?.title ?? 'Bộ thẻ',
-          mode: studyRoute.mode,
-          cards: targetCards,
-          isReviewMode: studyRoute.reviewOnly,
-        });
+        const session = await fetchStudySession(studyRoute);
+        setStudySession(session);
         setStudySessionKey((prev) => prev + 1);
+      } catch (err) {
+        setStudySession(null);
+        setStudyError(
+          err instanceof Error && err.message
+            ? err.message
+            : 'Không thể tải dữ liệu phiên học từ IndexedDB.'
+        );
       } finally {
         setIsLoadingStudy(false);
       }
@@ -222,7 +237,9 @@ export default function App() {
       setRoute(parsed);
 
       if (parsed.page !== 'study') {
+        skipNextStudyHashLoadRef.current = null;
         setStudySession(null);
+        setStudyError(null);
         return;
       }
 
@@ -240,6 +257,39 @@ export default function App() {
     };
   }, [loadStudySessionFromRoute]);
 
+  const startStudySession = async (
+    studyRoute: Extract<AppRoute, { page: 'study' }>
+  ) => {
+    const targetHash = buildHashForRoute(studyRoute);
+    const shouldUpdateHash = window.location.hash !== targetHash;
+    if (shouldUpdateHash) {
+      skipNextStudyHashLoadRef.current = targetHash;
+    }
+
+    setStudyError(null);
+    setStudySession(null);
+    setIsLoadingStudy(true);
+    setRoute(studyRoute);
+    if (shouldUpdateHash) {
+      window.location.hash = targetHash;
+    }
+
+    try {
+      const session = await fetchStudySession(studyRoute);
+      setStudySession(session);
+      setStudySessionKey((prev) => prev + 1);
+    } catch (err) {
+      setStudySession(null);
+      setStudyError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Không thể tải dữ liệu phiên học từ IndexedDB.'
+      );
+    } finally {
+      setIsLoadingStudy(false);
+    }
+  };
+
   const handleStartDeckStudy = async (
     deckId: string,
     mode: StudyMode,
@@ -250,78 +300,24 @@ export default function App() {
       returnHashRef.current = buildHashForRoute(currentRoute);
     }
 
-    const targetHash = buildHashForRoute({
+    await startStudySession({
       page: 'study',
       scope: 'deck',
       deckId,
       mode,
       reviewOnly,
     });
-
-    setIsLoadingStudy(true);
-    try {
-      const [deck, cards] = await Promise.all([
-        getDeck(deckId),
-        listCardsByDeck(deckId),
-      ]);
-      const targetCards = reviewOnly
-        ? cards.filter((card) => card.needsReview === true)
-        : cards;
-
-      const shouldUpdateHash = window.location.hash !== targetHash;
-      if (shouldUpdateHash) {
-        skipNextStudyHashLoadRef.current = targetHash;
-      }
-      setStudySession({
-        deckId,
-        deckTitle: deck?.title ?? 'Bộ thẻ',
-        mode,
-        cards: targetCards,
-        isReviewMode: reviewOnly,
-      });
-      setStudySessionKey((prev) => prev + 1);
-      setRoute(parseHashRoute(targetHash));
-      if (shouldUpdateHash) {
-        window.location.hash = targetHash;
-      }
-    } finally {
-      setIsLoadingStudy(false);
-    }
   };
 
   const handleStartReviewAllWrong = async (mode: StudyMode) => {
     returnHashRef.current = '#/report';
-    const targetHash = buildHashForRoute({
+
+    await startStudySession({
       page: 'study',
       scope: 'all-wrong',
       mode,
       reviewOnly: true,
     });
-
-    setIsLoadingStudy(true);
-    try {
-      const allCards = await listAllCards();
-      const wrongCards = allCards.filter((card) => card.needsReview === true);
-
-      const shouldUpdateHash = window.location.hash !== targetHash;
-      if (shouldUpdateHash) {
-        skipNextStudyHashLoadRef.current = targetHash;
-      }
-      setStudySession({
-        deckId: null,
-        deckTitle: ALL_WRONG_TITLE,
-        mode,
-        cards: wrongCards,
-        isReviewMode: true,
-      });
-      setStudySessionKey((prev) => prev + 1);
-      setRoute(parseHashRoute(targetHash));
-      if (shouldUpdateHash) {
-        window.location.hash = targetHash;
-      }
-    } finally {
-      setIsLoadingStudy(false);
-    }
   };
 
   const handleRetryWrongCards = (wrongCards: Card[]) => {
@@ -341,6 +337,7 @@ export default function App() {
 
   const handleExitStudy = () => {
     setStudySession(null);
+    setStudyError(null);
     navigateToHash(returnHashRef.current || '#/decks');
   };
 
@@ -431,7 +428,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => navigateToHash('#/ai')}
+              onClick={() => handleOpenAiForDeck()}
               className={`rounded-xl px-4 py-2 text-sm font-medium transition ${
                 activeNav === 'ai'
                   ? 'bg-indigo-600 text-white shadow-sm'
@@ -496,7 +493,21 @@ export default function App() {
 
         {route.page === 'study' && (
           <>
-            {isLoadingStudy || !studySession ? (
+            {studyError ? (
+              <div
+                role="alert"
+                className="space-y-4 rounded-2xl border border-red-200 bg-red-50 p-6 text-sm text-red-700"
+              >
+                <p>{studyError}</p>
+                <button
+                  type="button"
+                  onClick={handleExitStudy}
+                  className="rounded-xl border border-red-300 bg-white px-4 py-2 text-sm font-medium text-red-700 hover:bg-red-100"
+                >
+                  Quay lại
+                </button>
+              </div>
+            ) : isLoadingStudy || !studySession ? (
               <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
                 Đang chuẩn bị phiên học...
               </div>

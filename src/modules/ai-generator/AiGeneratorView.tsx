@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   createId,
+  getDeck,
   listDecks,
   saveCards,
   saveDeck,
@@ -177,17 +178,28 @@ export function AiGeneratorView({
 
       setNeedsAccessCode(false);
       setDrafts(
-        result.cards.map((card) => ({
-          localId: createId(),
-          selected: true,
-          card: {
-            question: card.question,
-            correctAnswer: card.correctAnswer,
-            distractors: [...card.distractors] as [string, string, string],
-            explanation: card.explanation ?? '',
-          },
-          error: null,
-        }))
+        result.cards.map((card) => {
+          const safeDistractors: [string, string, string] = Array.isArray(card.distractors)
+            ? [
+                typeof card.distractors[0] === 'string' ? card.distractors[0] : '',
+                typeof card.distractors[1] === 'string' ? card.distractors[1] : '',
+                typeof card.distractors[2] === 'string' ? card.distractors[2] : '',
+              ]
+            : ['', '', ''];
+          return {
+            localId: createId(),
+            selected: true,
+            card: {
+              question: typeof card.question === 'string' ? card.question : '',
+              correctAnswer:
+                typeof card.correctAnswer === 'string' ? card.correctAnswer : '',
+              distractors: safeDistractors,
+              explanation:
+                typeof card.explanation === 'string' ? card.explanation : '',
+            },
+            error: null,
+          };
+        })
       );
 
       if (result.cards.length === 0) {
@@ -326,10 +338,14 @@ export function AiGeneratorView({
         targetDeckId = createdDeck.id;
       } else {
         targetDeckId = selectedDeckId;
-        const existingDeck = decks.find((deck) => deck.id === targetDeckId);
-        if (existingDeck) {
-          await saveDeck({ ...existingDeck, updatedAt: now });
+        const existingDeck = await getDeck(targetDeckId);
+        if (!existingDeck) {
+          setSaveError(
+            'Bộ thẻ đã chọn không còn tồn tại. Vui lòng chọn bộ thẻ khác hoặc tạo bộ thẻ mới.'
+          );
+          return;
         }
+        await saveDeck({ ...existingDeck, updatedAt: now });
       }
 
       const cardsToSave: Card[] = selectedItems.map((item, idx) => {
