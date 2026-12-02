@@ -16,6 +16,7 @@ export interface GenerateCardsSuccessResponse {
 
 export interface CreateGenerateCardsHandlerOptions {
   fetchFn?: typeof fetch;
+  retryDelayMs?: number;
 }
 
 const MIN_TEXT_TRIMMED_LENGTH = 150;
@@ -23,7 +24,15 @@ const MAX_TEXT_RAW_LENGTH = 12000;
 const MIN_CARD_COUNT = 3;
 const MAX_CARD_COUNT = 10;
 const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
-const DEFAULT_FALLBACK_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+const DEFAULT_FALLBACK_GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
+const DEFAULT_RETRY_DELAY_MS = 400;
+
+function sleepMs(ms: number): Promise<void> {
+  if (ms <= 0) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 async function callGeminiGenerateContent(
   fetchFn: typeof fetch,
@@ -357,6 +366,12 @@ export function createGenerateCardsHandler(
     typeof fetchFnOrOptions === 'function'
       ? fetchFnOrOptions
       : (fetchFnOrOptions?.fetchFn ?? globalThis.fetch);
+  const retryDelayMs =
+    typeof fetchFnOrOptions === 'object' &&
+    fetchFnOrOptions !== null &&
+    typeof fetchFnOrOptions.retryDelayMs === 'number'
+      ? fetchFnOrOptions.retryDelayMs
+      : DEFAULT_RETRY_DELAY_MS;
 
   return async (req: VercelRequest, res: VercelResponse): Promise<void> => {
     if (req.method !== 'POST') {
@@ -386,9 +401,11 @@ export function createGenerateCardsHandler(
     }
 
     const model = process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
-    const fallbackModel =
-      process.env.GEMINI_FALLBACK_MODEL?.trim() ||
-      (model === DEFAULT_FALLBACK_GEMINI_MODEL ? '' : DEFAULT_FALLBACK_GEMINI_MODEL);
+    const customFallback = process.env.GEMINI_FALLBACK_MODEL?.trim();
+    const candidateModels = [
+      model,
+      ...(customFallback ? [customFallback] : DEFAULT_FALLBACK_GEMINI_MODELS),
+    ].filter((m, idx, arr) => Boolean(m) && arr.indexOf(m) === idx);
 
     const prompt = buildGeminiPrompt(
       validated.data.text,
@@ -396,16 +413,28 @@ export function createGenerateCardsHandler(
       validated.data.language
     );
 
-    let geminiResponse: Response;
+    const triedModels: string[] = [];
+    let geminiResponse: Response | null = null;
     try {
-      geminiResponse = await callGeminiGenerateContent(resolvedFetch, model, apiKey, prompt);
-      if (geminiResponse.status === 503 && fallbackModel && fallbackModel !== model) {
+      for (let i = 0; i < candidateModels.length; i += 1) {
+        const currentModel = candidateModels[i];
+        triedModels.push(currentModel);
         geminiResponse = await callGeminiGenerateContent(
           resolvedFetch,
-          fallbackModel,
+          currentModel,
           apiKey,
           prompt
         );
+        if (geminiResponse.ok) {
+          break;
+        }
+        const canRetryNextModel =
+          i < candidateModels.length - 1 &&
+          (geminiResponse.status === 503 || geminiResponse.status === 404);
+        if (!canRetryNextModel) {
+          break;
+        }
+        await sleepMs(retryDelayMs);
       }
     } catch (error) {
       const errorName =
@@ -422,10 +451,13 @@ export function createGenerateCardsHandler(
       return;
     }
 
-    if (!geminiResponse.ok) {
-      const detail = await extractGeminiErrorDetail(geminiResponse, apiKey);
-      const outStatus = geminiResponse.status === 503 ? 503 : 500;
-      res.status(outStatus).json({ error: detail });
+    if (!geminiResponse || !geminiResponse.ok) {
+      const detail = geminiResponse
+        ? await extractGeminiErrorDetail(geminiResponse, apiKey)
+        : 'AI provider returned no response.';
+      const outStatus = geminiResponse?.status === 503 ? 503 : 500;
+      const triedSuffix = triedModels.length > 1 ? ` [tried: ${triedModels.join(', ')}]` : '';
+      res.status(outStatus).json({ error: `${detail}${triedSuffix}` });
       return;
     }
 

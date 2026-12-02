@@ -337,7 +337,7 @@ describe('POST /api/generate-cards', () => {
     process.env.GEMINI_API_KEY = 'secret-gemini-key';
     delete process.env.GEMINI_MODEL;
 
-    const notFoundFetch = vi.fn().mockResolvedValueOnce(
+    const notFoundFetch = vi.fn().mockResolvedValue(
       new Response(
         JSON.stringify({
           error: {
@@ -349,7 +349,10 @@ describe('POST /api/generate-cards', () => {
         { status: 404, headers: { 'Content-Type': 'application/json' } }
       )
     );
-    const notFoundHandler = createGenerateCardsHandler(notFoundFetch);
+    const notFoundHandler = createGenerateCardsHandler({
+      fetchFn: notFoundFetch,
+      retryDelayMs: 0,
+    });
     const { res: notFoundRes, state: notFoundState } = createMockResponse();
     await notFoundHandler(
       createMockRequest({
@@ -364,7 +367,8 @@ describe('POST /api/generate-cards', () => {
     );
     expect(notFoundState.statusCode).toBe(500);
     expect(notFoundState.body).toEqual({
-      error: 'Gemini API 404 (NOT_FOUND): models/gemini-3.8-flash is not found for API version v1beta',
+      error:
+        'Gemini API 404 (NOT_FOUND): models/gemini-3.8-flash is not found for API version v1beta [tried: gemini-3.8-flash, gemini-3.5-flash-lite, gemini-4-hydrogen]',
     });
 
     const rateLimitHandler = createGenerateCardsHandler(
@@ -442,7 +446,10 @@ describe('POST /api/generate-cards', () => {
         ])
       );
 
-    const handler = createGenerateCardsHandler(fallbackFetch);
+    const handler = createGenerateCardsHandler({
+      fetchFn: fallbackFetch,
+      retryDelayMs: 0,
+    });
     const { res, state } = createMockResponse();
     await handler(
       createMockRequest({
