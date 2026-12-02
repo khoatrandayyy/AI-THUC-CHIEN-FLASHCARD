@@ -46,11 +46,13 @@ Tạo file `.env.local` (khi chạy với `vercel dev`) hoặc khai báo trong *
 ```env
 GEMINI_API_KEY=
 GEMINI_MODEL=gemini-3.8-flash
+GEMINI_FALLBACK_MODEL=gemini-3.5-flash-lite
 AI_ACCESS_CODE=
 ```
 
 - `GEMINI_API_KEY` *(bắt buộc cho tính năng AI)*: API key lấy từ Google AI Studio.
-- `GEMINI_MODEL` *(tùy chọn, mặc định `gemini-3.8-flash`)*: Model Gemini sử dụng để sinh thẻ.
+- `GEMINI_MODEL` *(tùy chọn, mặc định `gemini-3.8-flash`)*: Model Gemini chính sử dụng để sinh thẻ (tự đặt `thinkingLevel: 'low'` để giảm độ trễ).
+- `GEMINI_FALLBACK_MODEL` *(tùy chọn, mặc định fallback `gemini-3.5-flash-lite`, `gemini-4-hydrogen`)*: Model dự phòng khi model chính gặp `503` hoặc `404`.
 - `AI_ACCESS_CODE` *(tùy chọn)*: Mã truy cập dùng để bảo vệ endpoint `/api/generate-cards` khỏi bị dùng quá hạn mức. Khi cấu hình biến này, client sẽ yêu cầu người dùng nhập mã và gửi qua header `x-access-code`.
 
 ---
@@ -63,13 +65,15 @@ AI_ACCESS_CODE=
 npm install
 ```
 
-### Chạy giao diện SPA (không có Serverless Function `/api/*`)
+### Chạy giao diện & `/api/generate-cards` ở chế độ dev
 
 ```bash
 npm run dev
 ```
 
-### Chạy đầy đủ cả giao diện và `/api/generate-cards` với Vercel CLI
+> Lưu ý: `vite.config.ts` đã tích hợp middleware dev nạp `.env.local` và chạy trực tiếp `api/generate-cards.ts`. Bạn cũng có thể dùng `npx vercel dev` nếu muốn mô phỏng môi trường Vercel CLI đầy đủ.
+
+### Hoặc chạy với Vercel CLI (tùy chọn)
 
 ```bash
 npx vercel dev
@@ -100,8 +104,9 @@ Dự án đã cấu hình sẵn `vercel.json`:
 1. Đẩy mã nguồn lên GitHub/GitLab/Bitbucket hoặc chạy trực tiếp `npx vercel`.
 2. Trên Vercel Dashboard, vào **Project Settings -> Environment Variables**, thêm:
    - `GEMINI_API_KEY` (Preview & Production)
-   - `GEMINI_MODEL=gemini-3.8-flash`
-   - `AI_ACCESS_CODE` (nếu muốn giới hạn quyền tạo thẻ AI)
+   - `GEMINI_MODEL=gemini-3.8-flash` *(tùy chọn)*
+   - `GEMINI_FALLBACK_MODEL=gemini-3.5-flash-lite` *(tùy chọn)*
+   - `AI_ACCESS_CODE` *(tùy chọn, nếu muốn giới hạn quyền tạo thẻ AI)*
 3. Trigger deploy để tạo bản **Vercel Preview** (hoặc **Production**).
 
 ---
