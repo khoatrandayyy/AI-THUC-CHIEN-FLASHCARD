@@ -28,7 +28,11 @@ const DEFAULT_FALLBACK_GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-4-hydro
 const DEFAULT_RETRY_DELAY_MS = 400;
 
 function getRequestTimeoutMs(): number {
-  return process.env.VERCEL ? 9200 : 20000;
+  const configured = Number(process.env.GEMINI_TIMEOUT_MS);
+  if (Number.isFinite(configured) && configured >= 5000 && configured <= 60000) {
+    return Math.floor(configured);
+  }
+  return 25000;
 }
 
 function getThinkingConfigForModel(model: string): Record<string, unknown> | undefined {
@@ -428,38 +432,62 @@ export function createGenerateCardsHandler(
 
     const triedModels: string[] = [];
     let geminiResponse: Response | null = null;
-    try {
-      for (let i = 0; i < candidateModels.length; i += 1) {
-        const currentModel = candidateModels[i];
-        triedModels.push(currentModel);
+    let lastErrorWasTimeout = false;
+    let lastNetworkError = false;
+
+    for (let i = 0; i < candidateModels.length; i += 1) {
+      const currentModel = candidateModels[i];
+      triedModels.push(currentModel);
+      lastErrorWasTimeout = false;
+      lastNetworkError = false;
+
+      try {
         geminiResponse = await callGeminiGenerateContent(
           resolvedFetch,
           currentModel,
           apiKey,
           prompt
         );
-        if (geminiResponse.ok) {
+      } catch (error) {
+        geminiResponse = null;
+        const errorName =
+          typeof error === 'object' && error !== null && 'name' in error
+            ? String((error as { name: unknown }).name)
+            : '';
+        if (errorName === 'TimeoutError' || errorName === 'AbortError') {
+          lastErrorWasTimeout = true;
+          if (i < candidateModels.length - 1) {
+            await sleepMs(retryDelayMs);
+            continue;
+          }
           break;
         }
-        const canRetryNextModel =
-          i < candidateModels.length - 1 &&
-          (geminiResponse.status === 503 || geminiResponse.status === 404);
-        if (!canRetryNextModel) {
-          break;
-        }
-        await sleepMs(retryDelayMs);
+        lastNetworkError = true;
+        break;
       }
-    } catch (error) {
-      const errorName =
-        typeof error === 'object' && error !== null && 'name' in error
-          ? String((error as { name: unknown }).name)
-          : '';
-      if (errorName === 'TimeoutError' || errorName === 'AbortError') {
-        res.status(504).json({
-          error: 'AI provider request timed out. Try fewer cards or shorter text.',
-        });
-        return;
+
+      if (geminiResponse.ok) {
+        break;
       }
+      const canRetryNextModel =
+        i < candidateModels.length - 1 &&
+        (geminiResponse.status === 503 || geminiResponse.status === 404);
+      if (!canRetryNextModel) {
+        break;
+      }
+      await sleepMs(retryDelayMs);
+    }
+
+    const triedSuffix = triedModels.length > 1 ? ` [tried: ${triedModels.join(', ')}]` : '';
+
+    if (lastErrorWasTimeout) {
+      res.status(504).json({
+        error: `AI provider request timed out. Try fewer cards or shorter text.${triedSuffix}`,
+      });
+      return;
+    }
+
+    if (lastNetworkError) {
       res.status(500).json({ error: 'Failed to contact AI provider.' });
       return;
     }
@@ -469,7 +497,6 @@ export function createGenerateCardsHandler(
         ? await extractGeminiErrorDetail(geminiResponse, apiKey)
         : 'AI provider returned no response.';
       const outStatus = geminiResponse?.status === 503 ? 503 : 500;
-      const triedSuffix = triedModels.length > 1 ? ` [tried: ${triedModels.join(', ')}]` : '';
       res.status(outStatus).json({ error: `${detail}${triedSuffix}` });
       return;
     }

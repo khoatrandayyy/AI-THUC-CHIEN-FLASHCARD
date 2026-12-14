@@ -395,9 +395,10 @@ describe('POST /api/generate-cards', () => {
 
     const timeoutError = new Error('The operation was aborted due to timeout');
     timeoutError.name = 'TimeoutError';
-    const timeoutHandler = createGenerateCardsHandler(
-      vi.fn().mockRejectedValueOnce(timeoutError)
-    );
+    const timeoutHandler = createGenerateCardsHandler({
+      fetchFn: vi.fn().mockRejectedValue(timeoutError),
+      retryDelayMs: 0,
+    });
     const { res: timeoutRes, state: timeoutState } = createMockResponse();
     await timeoutHandler(
       createMockRequest({
@@ -408,8 +409,64 @@ describe('POST /api/generate-cards', () => {
     );
     expect(timeoutState.statusCode).toBe(504);
     expect(timeoutState.body).toEqual({
-      error: 'AI provider request timed out. Try fewer cards or shorter text.',
+      error:
+        'AI provider request timed out. Try fewer cards or shorter text. [tried: gemini-3.8-flash, gemini-3.5-flash-lite, gemini-4-hydrogen]',
     });
+  });
+
+  it('falls back to gemini-3.5-flash-lite when primary model times out', async () => {
+    process.env.GEMINI_API_KEY = 'secret-gemini-key';
+    process.env.GEMINI_MODEL = 'gemini-3.8-flash';
+    delete process.env.GEMINI_FALLBACK_MODEL;
+
+    const timeoutError = new Error('The operation was aborted due to timeout');
+    timeoutError.name = 'TimeoutError';
+
+    const timeoutThenSuccessFetch = vi
+      .fn()
+      .mockRejectedValueOnce(timeoutError)
+      .mockResolvedValueOnce(
+        buildGeminiSuccessResponse([
+          {
+            question: 'What is HTTP?',
+            correctAnswer: 'Hypertext Transfer Protocol',
+            distractors: ['HTML Transport', 'Host Terminal', 'Hyperlink Text'],
+          },
+          {
+            question: 'What is GET?',
+            correctAnswer: 'Retrieves data',
+            distractors: ['Deletes data', 'Creates user', 'Closes socket'],
+          },
+          {
+            question: 'What is 200?',
+            correctAnswer: 'OK status',
+            distractors: ['Not Found', 'Server Error', 'Unauthorized'],
+          },
+        ])
+      );
+
+    const handler = createGenerateCardsHandler({
+      fetchFn: timeoutThenSuccessFetch,
+      retryDelayMs: 0,
+    });
+    const { res, state } = createMockResponse();
+    await handler(
+      createMockRequest({
+        method: 'POST',
+        body: { text: VALID_TEXT, count: 3, language: 'en' },
+      }),
+      res
+    );
+
+    expect(timeoutThenSuccessFetch).toHaveBeenCalledTimes(2);
+    expect(timeoutThenSuccessFetch.mock.calls[0]?.[0]).toContain(
+      '/models/gemini-3.8-flash:generateContent'
+    );
+    expect(timeoutThenSuccessFetch.mock.calls[1]?.[0]).toContain(
+      '/models/gemini-3.5-flash-lite:generateContent'
+    );
+    expect(state.statusCode).toBe(200);
+    expect((state.body as { cards: unknown[] }).cards).toHaveLength(3);
   });
 
   it('falls back to gemini-3.5-flash-lite when primary model returns 503 UNAVAILABLE', async () => {
