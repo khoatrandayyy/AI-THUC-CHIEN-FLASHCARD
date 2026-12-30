@@ -371,4 +371,38 @@ describe('AI Generator module (src/modules/ai-generator)', () => {
       message: expect.stringMatching(/quá thời gian.*504/i),
     });
   });
+
+  it('retries once automatically on transient 503 before succeeding', async () => {
+    const validCard = {
+      question: 'HTTP 503 có ý nghĩa gì?',
+      correctAnswer: 'Dịch vụ tạm thời quá tải',
+      distractors: ['Sai mật khẩu', 'Không tìm thấy file', 'Thành công'],
+    };
+
+    const retryFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: 'Gemini API 503 (UNAVAILABLE)' }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ cards: [validCard], droppedCount: 0 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+
+    const result = await requestGeneratedCards({
+      text: 'Nội dung học tập đủ dài để kiểm tra cơ chế tự động thử lại khi server gặp 503.',
+      count: 3,
+      fetchFn: retryFetch,
+      maxTransientRetries: 1,
+      retryDelayMs: 0,
+    });
+
+    expect(retryFetch).toHaveBeenCalledTimes(2);
+    expect(result.cards).toEqual([validCard]);
+  });
 });

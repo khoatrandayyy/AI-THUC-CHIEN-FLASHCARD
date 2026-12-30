@@ -188,20 +188,14 @@ describe('POST /api/generate-cards', () => {
     expect(mockFetch).toHaveBeenCalledTimes(1);
     const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
     expect(url).toContain(
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent'
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent'
     );
-    const parsedInitBody = JSON.parse(String(init?.body ?? '{}')) as {
-      generationConfig?: { thinkingConfig?: { thinkingLevel?: string } };
-    };
-    expect(parsedInitBody.generationConfig?.thinkingConfig).toEqual({
-      thinkingLevel: 'low',
-    });
     const parsedBody = JSON.parse(String(init.body));
     expect(parsedBody.generationConfig?.responseMimeType).toBe('application/json');
 
-    // Empty/whitespace AI_ACCESS_CODE skips auth and custom GEMINI_MODEL is respected
+    // Empty/whitespace AI_ACCESS_CODE skips auth and custom GEMINI_MODEL (gemini-3.8-flash) sets thinkingLevel low
     process.env.AI_ACCESS_CODE = '   ';
-    process.env.GEMINI_MODEL = 'gemini-2.5-pro';
+    process.env.GEMINI_MODEL = 'gemini-3.8-flash';
     const customFetch = vi.fn().mockResolvedValue(buildGeminiSuccessResponse(generatedCards));
     const customHandler = createGenerateCardsHandler(customFetch as unknown as typeof fetch);
     const req2 = createMockRequest({
@@ -211,10 +205,16 @@ describe('POST /api/generate-cards', () => {
     const mock2 = createMockResponse();
     await customHandler(req2, mock2.res);
     expect(mock2.state.statusCode).toBe(200);
-    const [customUrl] = customFetch.mock.calls[0] as [string, RequestInit];
+    const [customUrl, customInit] = customFetch.mock.calls[0] as [string, RequestInit];
     expect(customUrl).toContain(
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent'
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent'
     );
+    const customParsedBody = JSON.parse(String(customInit?.body ?? '{}')) as {
+      generationConfig?: { thinkingConfig?: { thinkingLevel?: string } };
+    };
+    expect(customParsedBody.generationConfig?.thinkingConfig).toEqual({
+      thinkingLevel: 'low',
+    });
   });
 
   it('test_returns_400_for_short_under_150_or_over_12000_char_text_or_invalid_count', async () => {
@@ -260,12 +260,15 @@ describe('POST /api/generate-cards', () => {
 
     // Also verify upstream Gemini failure returns 500 without leaking API key
     process.env.GEMINI_API_KEY = 'super-secret-do-not-leak';
-    const failingFetch = vi.fn().mockResolvedValue(
-      new Response('upstream error with super-secret-do-not-leak', { status: 502 })
-    );
-    const failingHandler = createGenerateCardsHandler(
-      failingFetch as unknown as typeof fetch
-    );
+    const failingFetch = vi
+      .fn()
+      .mockImplementation(() =>
+        Promise.resolve(new Response('upstream error with super-secret-do-not-leak', { status: 502 }))
+      );
+    const failingHandler = createGenerateCardsHandler({
+      fetchFn: failingFetch as unknown as typeof fetch,
+      retryDelayMs: 0,
+    });
     const req2 = createMockRequest({
       method: 'POST',
       body: { text: VALID_TEXT, count: 3, language: 'en' },
@@ -339,20 +342,23 @@ describe('POST /api/generate-cards', () => {
     ]);
   });
 
-  it('uses gemini-3.8-flash by default and surfaces upstream Gemini status and message', async () => {
+  it('uses gemini-3.5-flash-lite by default and surfaces upstream Gemini status and message', async () => {
     process.env.GEMINI_API_KEY = 'secret-gemini-key';
     delete process.env.GEMINI_MODEL;
+    delete process.env.GEMINI_FALLBACK_MODEL;
 
-    const notFoundFetch = vi.fn().mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          error: {
-            code: 404,
-            status: 'NOT_FOUND',
-            message: 'models/gemini-3.8-flash is not found for API version v1beta',
-          },
-        }),
-        { status: 404, headers: { 'Content-Type': 'application/json' } }
+    const notFoundFetch = vi.fn().mockImplementation(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 404,
+              status: 'NOT_FOUND',
+              message: 'models/gemini-3.5-flash-lite is not found for API version v1beta',
+            },
+          }),
+          { status: 404, headers: { 'Content-Type': 'application/json' } }
+        )
       )
     );
     const notFoundHandler = createGenerateCardsHandler({
@@ -368,18 +374,21 @@ describe('POST /api/generate-cards', () => {
       notFoundRes
     );
     expect(notFoundFetch).toHaveBeenCalledWith(
-      expect.stringContaining('/models/gemini-3.8-flash:generateContent'),
+      expect.stringContaining('/models/gemini-3.5-flash-lite:generateContent'),
       expect.any(Object)
     );
     expect(notFoundState.statusCode).toBe(500);
     expect(notFoundState.body).toEqual({
       error:
-        'Gemini API 404 (NOT_FOUND): models/gemini-3.8-flash is not found for API version v1beta [tried: gemini-3.8-flash, gemini-3.5-flash-lite, gemini-4-hydrogen]',
+        'Gemini API 404 (NOT_FOUND): models/gemini-3.5-flash-lite is not found for API version v1beta [tried: gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-flash-lite-latest, gemma-4-31b-it, gemini-3.8-flash]',
     });
 
-    const rateLimitHandler = createGenerateCardsHandler(
-      vi.fn().mockResolvedValueOnce(new Response('Quota exceeded', { status: 429 }))
-    );
+    const rateLimitHandler = createGenerateCardsHandler({
+      fetchFn: vi
+        .fn()
+        .mockImplementation(() => Promise.resolve(new Response('Quota exceeded', { status: 429 }))),
+      retryDelayMs: 0,
+    });
     const { res: rateLimitRes, state: rateLimitState } = createMockResponse();
     await rateLimitHandler(
       createMockRequest({
@@ -390,7 +399,8 @@ describe('POST /api/generate-cards', () => {
     );
     expect(rateLimitState.statusCode).toBe(500);
     expect(rateLimitState.body).toEqual({
-      error: 'Gemini API 429: Quota exceeded',
+      error:
+        'Gemini API 429: Quota exceeded [tried: gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-flash-lite-latest, gemma-4-31b-it, gemini-3.8-flash]',
     });
 
     const timeoutError = new Error('The operation was aborted due to timeout');
@@ -410,13 +420,75 @@ describe('POST /api/generate-cards', () => {
     expect(timeoutState.statusCode).toBe(504);
     expect(timeoutState.body).toEqual({
       error:
-        'AI provider request timed out. Try fewer cards or shorter text. [tried: gemini-3.8-flash, gemini-3.5-flash-lite, gemini-4-hydrogen]',
+        'AI provider request timed out. Try fewer cards or shorter text. [tried: gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-flash-lite-latest, gemma-4-31b-it, gemini-3.8-flash]',
     });
   });
 
-  it('falls back to gemini-3.5-flash-lite when primary model times out', async () => {
+  it('appends DEFAULT_FALLBACK_GEMINI_MODELS even when GEMINI_FALLBACK_MODEL is set and recovers via second pool on 503/429', async () => {
     process.env.GEMINI_API_KEY = 'secret-gemini-key';
     process.env.GEMINI_MODEL = 'gemini-3.8-flash';
+    process.env.GEMINI_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+
+    const multiPoolFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { status: 'UNAVAILABLE', message: 'Busy' } }), {
+          status: 503,
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { status: 'UNAVAILABLE', message: 'Busy' } }), {
+          status: 503,
+        })
+      )
+      .mockResolvedValueOnce(
+        buildGeminiSuccessResponse([
+          {
+            question: 'What is HTTP?',
+            correctAnswer: 'Hypertext Transfer Protocol',
+            distractors: ['HTML Transport', 'Host Terminal', 'Hyperlink Text'],
+          },
+          {
+            question: 'What is GET?',
+            correctAnswer: 'Retrieves data',
+            distractors: ['Deletes data', 'Creates user', 'Closes socket'],
+          },
+          {
+            question: 'What is 200?',
+            correctAnswer: 'OK status',
+            distractors: ['Not Found', 'Server Error', 'Unauthorized'],
+          },
+        ])
+      );
+
+    const handler = createGenerateCardsHandler({
+      fetchFn: multiPoolFetch,
+      retryDelayMs: 0,
+    });
+    const { res, state } = createMockResponse();
+    await handler(
+      createMockRequest({
+        method: 'POST',
+        body: { text: VALID_TEXT, count: 3, language: 'en' },
+      }),
+      res
+    );
+
+    expect(multiPoolFetch).toHaveBeenCalledTimes(3);
+    expect(multiPoolFetch.mock.calls[0]?.[0]).toContain('/models/gemini-3.8-flash:generateContent');
+    expect(multiPoolFetch.mock.calls[1]?.[0]).toContain(
+      '/models/gemini-3.5-flash-lite:generateContent'
+    );
+    expect(multiPoolFetch.mock.calls[2]?.[0]).toContain(
+      '/models/gemini-3.1-flash-lite:generateContent'
+    );
+    expect(state.statusCode).toBe(200);
+    expect((state.body as { cards: unknown[] }).cards).toHaveLength(3);
+  });
+
+  it('falls back to gemini-3.1-flash-lite when primary model times out', async () => {
+    process.env.GEMINI_API_KEY = 'secret-gemini-key';
+    delete process.env.GEMINI_MODEL;
     delete process.env.GEMINI_FALLBACK_MODEL;
 
     const timeoutError = new Error('The operation was aborted due to timeout');
@@ -460,16 +532,16 @@ describe('POST /api/generate-cards', () => {
 
     expect(timeoutThenSuccessFetch).toHaveBeenCalledTimes(2);
     expect(timeoutThenSuccessFetch.mock.calls[0]?.[0]).toContain(
-      '/models/gemini-3.8-flash:generateContent'
+      '/models/gemini-3.5-flash-lite:generateContent'
     );
     expect(timeoutThenSuccessFetch.mock.calls[1]?.[0]).toContain(
-      '/models/gemini-3.5-flash-lite:generateContent'
+      '/models/gemini-3.1-flash-lite:generateContent'
     );
     expect(state.statusCode).toBe(200);
     expect((state.body as { cards: unknown[] }).cards).toHaveLength(3);
   });
 
-  it('falls back to gemini-3.5-flash-lite when primary model returns 503 UNAVAILABLE', async () => {
+  it('falls back to gemini-3.1-flash-lite when primary model returns 503 UNAVAILABLE', async () => {
     process.env.GEMINI_API_KEY = 'secret-gemini-key';
     process.env.GEMINI_MODEL = 'gemini-3.8-flash';
     delete process.env.GEMINI_FALLBACK_MODEL;
@@ -524,7 +596,9 @@ describe('POST /api/generate-cards', () => {
 
     expect(fallbackFetch).toHaveBeenCalledTimes(2);
     expect(fallbackFetch.mock.calls[0]?.[0]).toContain('/models/gemini-3.8-flash:generateContent');
-    expect(fallbackFetch.mock.calls[1]?.[0]).toContain('/models/gemini-3.5-flash-lite:generateContent');
+    expect(fallbackFetch.mock.calls[1]?.[0]).toContain(
+      '/models/gemini-3.1-flash-lite:generateContent'
+    );
     expect(state.statusCode).toBe(200);
     expect((state.body as { cards: unknown[] }).cards).toHaveLength(3);
   });

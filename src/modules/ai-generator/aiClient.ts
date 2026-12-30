@@ -15,6 +15,8 @@ export interface GenerateCardsParams {
   language?: AiLanguage;
   accessCode?: string;
   fetchFn?: typeof fetch;
+  maxTransientRetries?: number;
+  retryDelayMs?: number;
 }
 
 export interface GenerateCardsResult {
@@ -151,7 +153,14 @@ function parseDraftCard(raw: unknown): DraftCard | null {
 /**
  * Calls `POST /api/generate-cards` to generate draft flashcards from study text.
  */
-export async function requestGeneratedCards(
+function sleepClientMs(ms: number): Promise<void> {
+  if (ms <= 0) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function requestGeneratedCardsOnce(
   params: GenerateCardsParams
 ): Promise<GenerateCardsResult> {
   const resolvedFetch = params.fetchFn ?? globalThis.fetch;
@@ -237,4 +246,32 @@ export async function requestGeneratedCards(
     cards: validCards,
     droppedCount: serverDroppedCount + clientDroppedCount,
   };
+}
+
+/**
+ * Calls `POST /api/generate-cards` to generate draft flashcards from study text,
+ * retrying once automatically on transient 503/504/network failures in browser runs.
+ */
+export async function requestGeneratedCards(
+  params: GenerateCardsParams
+): Promise<GenerateCardsResult> {
+  const maxTransientRetries =
+    params.maxTransientRetries ?? (params.fetchFn ? 0 : 1);
+  const retryDelayMs = params.retryDelayMs ?? 1200;
+
+  let attempt = 0;
+  while (true) {
+    try {
+      return await requestGeneratedCardsOnce(params);
+    } catch (error) {
+      const isTransient =
+        error instanceof AiApiError &&
+        (error.status === 0 || error.status === 503 || error.status === 504);
+      if (!isTransient || attempt >= maxTransientRetries) {
+        throw error;
+      }
+      attempt += 1;
+      await sleepClientMs(retryDelayMs);
+    }
+  }
 }

@@ -23,16 +23,33 @@ const MIN_TEXT_TRIMMED_LENGTH = 150;
 const MAX_TEXT_RAW_LENGTH = 12000;
 const MIN_CARD_COUNT = 3;
 const MAX_CARD_COUNT = 10;
-const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
-const DEFAULT_FALLBACK_GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
-const DEFAULT_RETRY_DELAY_MS = 400;
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+const DEFAULT_FALLBACK_GEMINI_MODELS = [
+  'gemini-3.1-flash-lite',
+  'gemini-flash-lite-latest',
+  'gemma-4-31b-it',
+  'gemini-3.8-flash',
+];
+const DEFAULT_RETRY_DELAY_MS = 350;
+const DEFAULT_SECOND_WAVE_DELAY_MS = 1200;
+
+function isRetryableUpstreamStatus(status: number): boolean {
+  return (
+    status === 404 ||
+    status === 429 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504
+  );
+}
 
 function getRequestTimeoutMs(): number {
   const configured = Number(process.env.GEMINI_TIMEOUT_MS);
   if (Number.isFinite(configured) && configured >= 5000 && configured <= 60000) {
     return Math.floor(configured);
   }
-  return 25000;
+  return 14000;
 }
 
 function getThinkingConfigForModel(model: string): Record<string, unknown> | undefined {
@@ -418,10 +435,14 @@ export function createGenerateCardsHandler(
     }
 
     const model = process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
-    const customFallback = process.env.GEMINI_FALLBACK_MODEL?.trim();
+    const customFallbacks = (process.env.GEMINI_FALLBACK_MODEL ?? '')
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean);
     const candidateModels = [
       model,
-      ...(customFallback ? [customFallback] : DEFAULT_FALLBACK_GEMINI_MODELS),
+      ...customFallbacks,
+      ...DEFAULT_FALLBACK_GEMINI_MODELS,
     ].filter((m, idx, arr) => Boolean(m) && arr.indexOf(m) === idx);
 
     const prompt = buildGeminiPrompt(
@@ -430,52 +451,70 @@ export function createGenerateCardsHandler(
       validated.data.language
     );
 
+    const secondWaveDelayMs = retryDelayMs === 0 ? 0 : DEFAULT_SECOND_WAVE_DELAY_MS;
     const triedModels: string[] = [];
     let geminiResponse: Response | null = null;
     let lastErrorWasTimeout = false;
     let lastNetworkError = false;
 
-    for (let i = 0; i < candidateModels.length; i += 1) {
-      const currentModel = candidateModels[i];
-      triedModels.push(currentModel);
-      lastErrorWasTimeout = false;
-      lastNetworkError = false;
-
-      try {
-        geminiResponse = await callGeminiGenerateContent(
-          resolvedFetch,
-          currentModel,
-          apiKey,
-          prompt
-        );
-      } catch (error) {
-        geminiResponse = null;
-        const errorName =
-          typeof error === 'object' && error !== null && 'name' in error
-            ? String((error as { name: unknown }).name)
-            : '';
-        if (errorName === 'TimeoutError' || errorName === 'AbortError') {
-          lastErrorWasTimeout = true;
-          if (i < candidateModels.length - 1) {
-            await sleepMs(retryDelayMs);
-            continue;
-          }
-          break;
+    const runPass = async (modelsToTry: string[]): Promise<boolean> => {
+      for (let i = 0; i < modelsToTry.length; i += 1) {
+        const currentModel = modelsToTry[i];
+        if (!triedModels.includes(currentModel)) {
+          triedModels.push(currentModel);
         }
-        lastNetworkError = true;
-        break;
-      }
+        lastErrorWasTimeout = false;
+        lastNetworkError = false;
 
-      if (geminiResponse.ok) {
-        break;
+        try {
+          geminiResponse = await callGeminiGenerateContent(
+            resolvedFetch,
+            currentModel,
+            apiKey,
+            prompt
+          );
+        } catch (error) {
+          geminiResponse = null;
+          const errorName =
+            typeof error === 'object' && error !== null && 'name' in error
+              ? String((error as { name: unknown }).name)
+              : '';
+          if (errorName === 'TimeoutError' || errorName === 'AbortError') {
+            lastErrorWasTimeout = true;
+            if (i < modelsToTry.length - 1) {
+              await sleepMs(retryDelayMs);
+              continue;
+            }
+            return false;
+          }
+          lastNetworkError = true;
+          return false;
+        }
+
+        if (geminiResponse.ok) {
+          return true;
+        }
+        const canRetryNextModel =
+          i < modelsToTry.length - 1 && isRetryableUpstreamStatus(geminiResponse.status);
+        if (!canRetryNextModel) {
+          return false;
+        }
+        await sleepMs(retryDelayMs);
       }
-      const canRetryNextModel =
-        i < candidateModels.length - 1 &&
-        (geminiResponse.status === 503 || geminiResponse.status === 404);
-      if (!canRetryNextModel) {
-        break;
-      }
-      await sleepMs(retryDelayMs);
+      return false;
+    };
+
+    const succeededFirstPass = await runPass(candidateModels);
+    const shouldRunSecondWave =
+      !succeededFirstPass &&
+      !lastNetworkError &&
+      (lastErrorWasTimeout ||
+        geminiResponse?.status === 503 ||
+        geminiResponse?.status === 429);
+
+    if (shouldRunSecondWave) {
+      await sleepMs(secondWaveDelayMs);
+      await runPass(candidateModels.slice(0, 2));
     }
 
     const triedSuffix = triedModels.length > 1 ? ` [tried: ${triedModels.join(', ')}]` : '';
