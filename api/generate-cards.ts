@@ -453,84 +453,91 @@ export function createGenerateCardsHandler(
 
     const secondWaveDelayMs = retryDelayMs === 0 ? 0 : DEFAULT_SECOND_WAVE_DELAY_MS;
     const triedModels: string[] = [];
-    let geminiResponse: Response | null = null;
-    let lastErrorWasTimeout = false;
-    let lastNetworkError = false;
 
-    const runPass = async (modelsToTry: string[]): Promise<boolean> => {
+    interface PassOutcome {
+      ok: boolean;
+      response: Response | null;
+      timedOut: boolean;
+      networkError: boolean;
+    }
+
+    const runPass = async (modelsToTry: string[]): Promise<PassOutcome> => {
+      let lastResponse: Response | null = null;
+      let timedOut = false;
+
       for (let i = 0; i < modelsToTry.length; i += 1) {
         const currentModel = modelsToTry[i];
         if (!triedModels.includes(currentModel)) {
           triedModels.push(currentModel);
         }
-        lastErrorWasTimeout = false;
-        lastNetworkError = false;
+        timedOut = false;
 
         try {
-          geminiResponse = await callGeminiGenerateContent(
+          lastResponse = await callGeminiGenerateContent(
             resolvedFetch,
             currentModel,
             apiKey,
             prompt
           );
         } catch (error) {
-          geminiResponse = null;
+          lastResponse = null;
           const errorName =
             typeof error === 'object' && error !== null && 'name' in error
               ? String((error as { name: unknown }).name)
               : '';
           if (errorName === 'TimeoutError' || errorName === 'AbortError') {
-            lastErrorWasTimeout = true;
+            timedOut = true;
             if (i < modelsToTry.length - 1) {
               await sleepMs(retryDelayMs);
               continue;
             }
-            return false;
+            return { ok: false, response: null, timedOut: true, networkError: false };
           }
-          lastNetworkError = true;
-          return false;
+          return { ok: false, response: null, timedOut: false, networkError: true };
         }
 
-        if (geminiResponse.ok) {
-          return true;
+        if (lastResponse.ok) {
+          return { ok: true, response: lastResponse, timedOut: false, networkError: false };
         }
         const canRetryNextModel =
-          i < modelsToTry.length - 1 && isRetryableUpstreamStatus(geminiResponse.status);
+          i < modelsToTry.length - 1 && isRetryableUpstreamStatus(lastResponse.status);
         if (!canRetryNextModel) {
-          return false;
+          return { ok: false, response: lastResponse, timedOut: false, networkError: false };
         }
         await sleepMs(retryDelayMs);
       }
-      return false;
+
+      return { ok: false, response: lastResponse, timedOut, networkError: false };
     };
 
-    const succeededFirstPass = await runPass(candidateModels);
+    let outcome = await runPass(candidateModels);
     const shouldRunSecondWave =
-      !succeededFirstPass &&
-      !lastNetworkError &&
-      (lastErrorWasTimeout ||
-        geminiResponse?.status === 503 ||
-        geminiResponse?.status === 429);
+      !outcome.ok &&
+      !outcome.networkError &&
+      (outcome.timedOut ||
+        outcome.response?.status === 503 ||
+        outcome.response?.status === 429);
 
     if (shouldRunSecondWave) {
       await sleepMs(secondWaveDelayMs);
-      await runPass(candidateModels.slice(0, 2));
+      outcome = await runPass(candidateModels.slice(0, 2));
     }
 
     const triedSuffix = triedModels.length > 1 ? ` [tried: ${triedModels.join(', ')}]` : '';
 
-    if (lastErrorWasTimeout) {
+    if (outcome.timedOut) {
       res.status(504).json({
         error: `AI provider request timed out. Try fewer cards or shorter text.${triedSuffix}`,
       });
       return;
     }
 
-    if (lastNetworkError) {
+    if (outcome.networkError) {
       res.status(500).json({ error: 'Failed to contact AI provider.' });
       return;
     }
 
+    const geminiResponse = outcome.response;
     if (!geminiResponse || !geminiResponse.ok) {
       const detail = geminiResponse
         ? await extractGeminiErrorDetail(geminiResponse, apiKey)
